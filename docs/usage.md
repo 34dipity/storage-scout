@@ -184,10 +184,13 @@ Nested source checkouts protect ordinary build outputs, while released producer-
 SwiftPM and Gleam dependency checkouts remain within their managers' build directories.
 Linked source worktrees retain protection in those directories.
 
-Checkout release requires proof that no earlier write escaped the monitor.
-On Linux, the monitor drains the prior filesystem events before each check.
+On Linux, the monitor drains the prior filesystem events before each check, and each event ends the release.
+Linux reports no event for a write through a shared memory mapping, so a check misses such a write if it restores the previous bytes.
 On macOS, the monitor compares the write counts that the Apple File System keeps, because filesystem events can arrive late or never.
-On macOS, a process that maps a file of the checkout into memory for writing also ends the release.
+On macOS, a shared memory mapping of a file that a process opened for writing also ends the release.
+A new file mode ends the release on both systems, but new times or extended attributes alone don't end it on macOS.
+After an update, a monitor that started earlier may no longer confirm its release.
+Stop that monitor and release the checkout again.
 The Windows backend refuses this operation.
 Other cleanup commands retain their existing ownership gates.
 

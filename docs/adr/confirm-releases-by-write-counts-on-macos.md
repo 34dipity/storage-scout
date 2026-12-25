@@ -14,7 +14,8 @@ On macOS, file events can arrive late, out of order, or never, and a flush doesn
 
 Hash the [write count](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getattrlist.2) that the Apple File System keeps for each file and directory into the release fingerprint.
 Let a file event only trigger a new reading of the checkout.
-Refuse a checkout while a process maps one of its files for writing, because the count is then invalid.
+Refuse a checkout while a shared memory mapping can change one of its files, because the count is then invalid.
+Tag the record anew, so a process of an earlier version confirms nothing.
 
 ## Alternatives
 
@@ -29,4 +30,4 @@ Linux keeps its event barrier, and Windows still refuses a release.
 
 ## Confirmation
 
-Tests cover a restored write, a removed file, a mapped file, and a late event.
+Tests cover a restored write, a removed file, a new file mode, a mapped file, and a late event.
