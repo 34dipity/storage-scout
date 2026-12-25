@@ -567,6 +567,7 @@ mod tests {
         let revoked = matches!(lease.lock().unwrap().phase, Phase::Revoked);
         let counted = platform::write_count(&root).unwrap().is_some();
         assert_eq!(revoked, !counted);
+        assert!(listener.accept().unwrap().is_none());
     }
 
     #[test]
