@@ -249,6 +249,28 @@ const fn source_change(change: &platform::Change) -> bool {
     }
 }
 
+fn observer(
+    lease: &Arc<Mutex<LeaseState>>,
+    wake: platform::release_socket::Wake,
+) -> Box<dyn Fn(platform::Change) + Send + Sync> {
+    let lease = Arc::downgrade(lease);
+    Box::new(move |change| {
+        if source_change(&change)
+            && let Some(lease) = lease.upgrade()
+        {
+            if let Ok(mut locked) = lease.lock() {
+                match locked.phase {
+                    Phase::Preparing | Phase::Revoked => return,
+                    Phase::Released => {
+                        let _revoked = locked.revoke();
+                    },
+                }
+            }
+            let _stopped = wake.send();
+        }
+    })
+}
+
 fn prepare(
     root: &Path,
     state_dir: &Path,
@@ -262,20 +284,7 @@ fn prepare(
         phase: Phase::Preparing,
         record: store::ReleaseFile::begin(state_dir, root)?,
     }));
-    let callback = Arc::clone(&lease);
-    let watcher = platform::Watcher::release(&[root.to_path_buf()], move |change| {
-        if source_change(&change) {
-            if let Ok(mut locked) = callback.lock() {
-                match locked.phase {
-                    Phase::Preparing | Phase::Revoked => return,
-                    Phase::Released => {
-                        let _revoked = locked.revoke();
-                    },
-                }
-            }
-            let _stopped = wake.send();
-        }
-    })?;
+    let watcher = platform::Watcher::release(&[root.to_path_buf()], observer(&lease, wake))?;
     let before = snapshot(root)?;
     let paths = before
         .directories
@@ -460,5 +469,26 @@ mod tests {
         let noticed = snapshot(temp.path()).unwrap().record != before;
         let counted = platform::write_count(temp.path()).unwrap().is_some();
         assert_eq!(noticed, counted);
+    }
+
+    #[test]
+    fn a_checkout_is_free_for_its_next_release_before_the_observer_of_the_last_one_drops() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("release-observer");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        let listener = platform::release_socket::Listener::bind(&state).unwrap();
+        let ended = Arc::new(Mutex::new(LeaseState {
+            phase: Phase::Released,
+            record: store::ReleaseFile::begin(&state, &root).unwrap(),
+        }));
+        let observer = observer(&ended, listener.waker());
+        drop(ended);
+        let next = store::ReleaseFile::begin(&state, &root);
+        assert_eq!(next.map(drop).map_err(|error| error.kind()), Ok(()));
+        observer(platform::Change::Lost);
     }
 }
