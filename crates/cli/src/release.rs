@@ -599,6 +599,24 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_of_wakes_neither_blocks_its_sender_nor_hides_a_client() {
+        const BURST: usize = 20_000;
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("burst");
+        let listener = platform::release_socket::Listener::bind(temp.path()).unwrap();
+        let wake = listener.waker();
+        for _ in 0..BURST {
+            wake.send().unwrap();
+        }
+        assert!(listener.accept().unwrap().is_none());
+        let _client = testkit::idle_local_client(&listener.endpoint()).unwrap();
+        assert!(listener.accept().unwrap().is_some());
+    }
+
+    #[test]
     fn a_wake_without_a_change_keeps_the_release() {
         let temp = testkit::tempdir("release-wake");
         let root = temp.path().join("work");
