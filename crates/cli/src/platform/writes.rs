@@ -7,6 +7,8 @@ mod native {
 
     use crate::platform::imp;
 
+    pub(crate) const COUNTS_WRITES: bool = true;
+
     pub(crate) fn count(path: &Path) -> io::Result<Option<u32>> {
         let path = imp::c_path(path.as_os_str().as_bytes())?;
         let mut list = libc::attrlist {
@@ -48,6 +50,8 @@ mod native {
     use std::io;
     use std::path::Path;
 
+    pub(crate) const COUNTS_WRITES: bool = false;
+
     #[expect(
         clippy::unnecessary_wraps,
         reason = "reading a count can fail on the platform that keeps one"
@@ -57,7 +61,7 @@ mod native {
     }
 }
 
-pub(crate) use native::count;
+pub(crate) use native::{COUNTS_WRITES, count};
 
 #[cfg(test)]
 mod tests {

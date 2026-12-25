@@ -39,7 +39,7 @@ mod share;
 pub(crate) mod spawn;
 mod writes;
 
-pub(crate) use writes::count as write_count;
+pub(crate) use writes::{COUNTS_WRITES, count as write_count};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(

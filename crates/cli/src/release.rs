@@ -261,6 +261,7 @@ fn observer(
             if let Ok(mut locked) = lease.lock() {
                 match locked.phase {
                     Phase::Preparing | Phase::Revoked => return,
+                    Phase::Released if platform::COUNTS_WRITES => {},
                     Phase::Released => {
                         let _revoked = locked.revoke();
                     },
@@ -490,5 +491,26 @@ mod tests {
         let next = store::ReleaseFile::begin(&state, &root);
         assert_eq!(next.map(drop).map_err(|error| error.kind()), Ok(()));
         observer(platform::Change::Lost);
+    }
+
+    #[test]
+    fn an_event_alone_revokes_a_release_only_where_no_count_notices_a_write() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("release-event");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        testkit::make_dir(&root);
+        let listener = platform::release_socket::Listener::bind(&state).unwrap();
+        let lease = Arc::new(Mutex::new(LeaseState {
+            phase: Phase::Released,
+            record: store::ReleaseFile::begin(&state, &root).unwrap(),
+        }));
+        observer(&lease, listener.waker())(platform::Change::Lost);
+        let revoked = matches!(lease.lock().unwrap().phase, Phase::Revoked);
+        let counted = platform::write_count(&root).unwrap().is_some();
+        assert_eq!(revoked, !counted);
     }
 }
