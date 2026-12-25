@@ -67,7 +67,6 @@ unsafe extern "C" {
     fn FSEventStreamInvalidate(stream: *mut c_void);
     fn FSEventStreamRelease(stream: *mut c_void);
     fn FSEventsGetCurrentEventId() -> u64;
-    fn FSEventStreamFlushSync(stream: *mut c_void);
 }
 
 unsafe extern "C" {
@@ -238,13 +237,11 @@ impl Drop for Source {
 
 impl Source {
     #[expect(
-        clippy::unnecessary_wraps,
-        reason = "event barriers have a fallible interface on the other platforms"
+        clippy::unused_self,
+        reason = "native event sources share the barrier interface"
     )]
     pub(super) fn barrier(&self) -> io::Result<()> {
-        // SAFETY: the live stream belongs to this worker and this method never runs on its callback queue.
-        unsafe { FSEventStreamFlushSync(self.stream) };
-        Ok(())
+        Err(io::Error::from(io::ErrorKind::Unsupported))
     }
     pub(super) fn start(
         paths: &[PathBuf],

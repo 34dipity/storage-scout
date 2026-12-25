@@ -272,6 +272,13 @@ fn observer(
     })
 }
 
+fn barrier(watcher: &platform::Watcher) -> io::Result<()> {
+    if platform::COUNTS_WRITES {
+        return Ok(());
+    }
+    watcher.barrier()
+}
+
 fn prepare(
     root: &Path,
     state_dir: &Path,
@@ -297,7 +304,7 @@ fn prepare(
             "release requires complete filesystem event coverage",
         ));
     }
-    watcher.barrier()?;
+    barrier(&watcher)?;
     let after = snapshot(root)?;
     {
         let mut locked = lease
@@ -375,7 +382,7 @@ fn serve(
             Some(ingress::ReleaseRequest::Stop) => return Ok(()),
             Some(ingress::ReleaseRequest::Check) => {},
         }
-        watcher.barrier()?;
+        barrier(watcher)?;
         let Some(current) = review(root, state, recorded)? else {
             return Ok(());
         };
@@ -557,5 +564,19 @@ mod tests {
             let _sent = lease.wake.send();
             assert!(evidence(&root, &state).is_some());
         }
+    }
+
+    #[test]
+    fn a_platform_either_counts_writes_or_has_a_barrier_for_its_events() {
+        let temp = testkit::tempdir("release-barrier");
+        let watcher = match platform::Watcher::release(&[temp.path().to_path_buf()], drop) {
+            Ok(watcher) => watcher,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                testkit::decline("native checkout release events");
+                return;
+            },
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(watcher.barrier().is_ok(), !platform::COUNTS_WRITES);
     }
 }
