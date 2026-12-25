@@ -196,6 +196,19 @@ impl LeaseState {
         self.phase = Phase::Revoked;
         self.record.invalidate()
     }
+
+    fn notice(&mut self) -> bool {
+        match self.phase {
+            Phase::Revoked => false,
+            Phase::Preparing => true,
+            Phase::Released => {
+                if !platform::COUNTS_WRITES {
+                    let _revoked = self.revoke();
+                }
+                true
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -258,14 +271,10 @@ fn observer(
         if source_change(&change)
             && let Some(lease) = lease.upgrade()
         {
-            if let Ok(mut locked) = lease.lock() {
-                match locked.phase {
-                    Phase::Preparing | Phase::Revoked => return,
-                    Phase::Released if platform::COUNTS_WRITES => {},
-                    Phase::Released => {
-                        let _revoked = locked.revoke();
-                    },
-                }
+            if let Ok(mut locked) = lease.lock()
+                && !locked.notice()
+            {
+                return;
             }
             let _stopped = wake.send();
         }
@@ -543,6 +552,20 @@ mod tests {
         let revoked = matches!(lease.lock().unwrap().phase, Phase::Revoked);
         let counted = platform::write_count(&root).unwrap().is_some();
         assert_eq!(revoked, !counted);
+    }
+
+    #[test]
+    fn an_event_calls_for_a_reading_until_the_release_is_over() {
+        let temp = testkit::tempdir("release-notice");
+        let mut lease = LeaseState {
+            phase: Phase::Preparing,
+            record: store::ReleaseFile::begin(temp.path(), temp.path()).unwrap(),
+        };
+        let called = [Phase::Preparing, Phase::Released, Phase::Revoked].map(|phase| {
+            lease.phase = phase;
+            lease.notice()
+        });
+        assert_eq!(called, [true, true, false]);
     }
 
     #[test]
