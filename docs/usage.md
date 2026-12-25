@@ -188,7 +188,8 @@ On Linux, the monitor drains the prior filesystem events before each check, and 
 Linux reports no event for a write through a shared memory mapping, so a check misses such a write if it restores the previous bytes.
 On macOS, the monitor compares the write counts that the Apple File System keeps, because filesystem events can arrive late or never.
 On macOS, a shared memory mapping of a file that a process opened for writing also ends the release.
-A new file mode ends the release on both systems, but new times or extended attributes alone don't end it on macOS.
+A new file mode ends the release on both systems, but macOS misses a mode that another change restores before the next reading.
+New times or extended attributes alone don't end the release on macOS.
 After an update, a monitor that started earlier may no longer confirm its release.
 Stop that monitor and release the checkout again.
 The Windows backend refuses this operation.
