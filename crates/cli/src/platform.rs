@@ -37,6 +37,9 @@ mod share;
 #[path = "platform/share_none.rs"]
 mod share;
 pub(crate) mod spawn;
+mod writes;
+
+pub(crate) use writes::count as write_count;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(

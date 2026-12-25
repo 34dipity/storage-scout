@@ -46,6 +46,13 @@ fn hash_file(path: &Path, hash: &mut Sha256) -> io::Result<()> {
     }
 }
 
+fn hash_write_count(path: &Path, hash: &mut Sha256) -> io::Result<()> {
+    if let Some(count) = platform::write_count(path)? {
+        hash.update(count.to_le_bytes());
+    }
+    Ok(())
+}
+
 fn snapshot(root: &Path) -> io::Result<Snapshot> {
     let identity = platform::identity(root)?;
     let mut hash = Sha256::new();
@@ -83,6 +90,7 @@ fn snapshot(root: &Path) -> io::Result<Snapshot> {
                     hash.update(metadata.len().to_le_bytes());
                     hash.update([u8::from(metadata.permissions().readonly())]);
                     hash_file(&path, &mut hash)?;
+                    hash_write_count(&path, &mut hash)?;
                     links
                         .entry(measured.identity)
                         .and_modify(|stock| {
@@ -420,4 +428,23 @@ pub(crate) fn detached(checkout: &Path) -> io::Result<ReleaseReceipt> {
         location: host::locate(&root).map_err(io::Error::other)?,
         monitor_pid: pid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_write_changes_the_record_where_the_platform_counts_writes() {
+        let temp = testkit::tempdir("release-restored");
+        let file = temp.path().join("lib.rs");
+        testkit::write_bytes(&file, b"pub fn one() {}\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        assert_eq!(snapshot(temp.path()).unwrap().record, before);
+        testkit::write_bytes(&file, b"pub fn changed() {}\n");
+        testkit::write_bytes(&file, b"pub fn one() {}\n");
+        let noticed = snapshot(temp.path()).unwrap().record != before;
+        let counted = platform::write_count(&file).unwrap().is_some();
+        assert_eq!(noticed, counted);
+    }
 }
