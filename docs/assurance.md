@@ -52,8 +52,9 @@ Git facts are read again for each deletion check instead of trusting the residen
 Ancestor owner locks join the lease, and a missing permanent owner lock never counts as free.
 Freshness uses SHA-256-based fingerprints and assumes collision resistance; it doesn't prove an injective mapping from arbitrary file contents to a finite digest.
 Managed reclamation trusts the native manager and engine APIs to operate on the requested installation or their atomic unused-resource predicate.
-Checkout release additionally trusts native event delivery and barriers; inotify does not establish write-history coverage for memory-mapped writes.
+On Linux, checkout release additionally trusts native event delivery and its barrier; inotify does not establish write-history coverage for memory-mapped writes.
 Current-content fingerprints still detect changed bytes, but cannot establish that an unreported write occurred and was restored.
+On macOS, checkout release trusts the write counts of the Apple File System instead, because filesystem events can arrive late, out of order, or never.
 Windows checkout release and SwiftPM locking currently refuse unsupported native barriers or lock locations.
 
 Verus would require a verified Rust dialect or a separate implementation refinement for this workspace.

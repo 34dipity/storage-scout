@@ -114,6 +114,10 @@ pub(super) const fn is_reparse_point(_metadata: &Metadata) -> bool {
     false
 }
 
+pub(super) fn mode(metadata: &Metadata) -> u32 {
+    metadata.mode()
+}
+
 #[expect(clippy::unnecessary_wraps, reason = "Windows has no device to report")]
 pub(super) fn device(metadata: &Metadata) -> Option<u64> {
     Some(metadata.dev())

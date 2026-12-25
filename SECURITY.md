@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please do not open a public issue for security problems.
-Report them privately through GitHub: <https://github.com/P4suta/storage-scout/security/advisories/new>
+Report them privately through GitHub: <https://github.com/34dipity/storage-scout/security/advisories/new>
 
 Include the affected version or commit, how to reproduce it, and what you observed.
 You will get an acknowledgement within a week; fixes ship as a new release with a security advisory.

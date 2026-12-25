@@ -26,6 +26,8 @@ const NATIVE_BACKENDS: &[(&str, &[&str])] = &[
     ("share_none.rs", &["windows"]),
     ("unix.rs", &["linux", "macos"]),
     ("windows.rs", &["windows"]),
+    ("writes_macos.rs", &["macos"]),
+    ("writes_none.rs", &["linux", "windows"]),
     ("spawn/local_socket.rs", &["linux", "macos"]),
 ];
 
@@ -541,6 +543,32 @@ pub(super) fn run(root: &Path, out: &mut dyn Write) -> Result<()> {
 mod mutation_tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn every_file_that_only_some_platforms_compile_is_a_native_backend() {
+        let platform = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/cli/src/platform");
+        let mut sources = vec![platform.with_extension("rs")];
+        for entry in fs::read_dir(&platform).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension() == Some(OsStr::new("rs")) {
+                sources.push(path);
+            }
+        }
+        let mut unlisted = Vec::new();
+        for source in sources {
+            for line in fs::read_to_string(source).unwrap().lines() {
+                if let Some(selected) = line.trim().strip_prefix("#[path = \"") {
+                    let file = selected
+                        .trim_start_matches("platform/")
+                        .trim_end_matches("\"]");
+                    if NATIVE_BACKENDS.iter().all(|(listed, _)| *listed != file) {
+                        unlisted.push(file.to_owned());
+                    }
+                }
+            }
+        }
+        assert_eq!(unlisted, Vec::<String>::new());
+    }
 
     #[test]
     fn a_mutation_child_uses_the_selected_scratch_for_every_temporary_variable() {

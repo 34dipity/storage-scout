@@ -176,7 +176,7 @@ The command records the release outside the checkout and starts a monitor.
 A valid release requires the same directory identity and contents, a live monitor, and free writer locks.
 A write revokes the release even if it restores the previous bytes.
 Stopping the monitor also revokes the release.
-Every ownership check asks the monitor to drain prior events and check the checkout again.
+Every ownership check asks the monitor to check the checkout again.
 
 Only recognized build artifacts become candidates.
 The release doesn't remove checkout source files.
@@ -184,7 +184,14 @@ Nested source checkouts protect ordinary build outputs, while released producer-
 SwiftPM and Gleam dependency checkouts remain within their managers' build directories.
 Linked source worktrees retain protection in those directories.
 
-Checkout release requires a synchronous filesystem event barrier.
+On Linux, the monitor drains the prior filesystem events before each check, and each event ends the release.
+Linux reports no event for a write through a shared memory mapping, so a check misses such a write if it restores the previous bytes.
+On macOS, the monitor compares the write counts that the Apple File System keeps, because filesystem events can arrive late or never.
+On macOS, a shared memory mapping of a file that a process opened for writing also ends the release.
+A new file mode ends the release on both systems, but macOS misses a mode that another change restores before the next reading.
+New times or extended attributes alone don't end the release on macOS.
+After an update, a monitor that started earlier may no longer confirm its release.
+Stop that monitor and release the checkout again.
 The Windows backend refuses this operation.
 Other cleanup commands retain their existing ownership gates.
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>P4suta/renovate-config"
+    "github>34dipity/renovate-config"
   ],
   "packageRules": [
     {
@@ -17,7 +17,7 @@
         "mise"
       ],
       "matchDepNames": [
-        "cargo:P4suta/OComment"
+        "cargo:34dipity/OComment"
       ],
       "enabled": false
     },
@@ -53,11 +53,11 @@
         "/^mise\\.toml$/"
       ],
       "matchStrings": [
-        "\"cargo:P4suta/OComment\"\\s*=\\s*\\{\\s*version\\s*=\\s*\"rev:(?<currentDigest>[a-f0-9]{40})\""
+        "\"cargo:34dipity/OComment\"\\s*=\\s*\\{\\s*version\\s*=\\s*\"rev:(?<currentDigest>[a-f0-9]{40})\""
       ],
       "currentValueTemplate": "main",
-      "depNameTemplate": "P4suta/OComment",
-      "packageNameTemplate": "https://github.com/P4suta/OComment",
+      "depNameTemplate": "34dipity/OComment",
+      "packageNameTemplate": "https://github.com/34dipity/OComment",
       "datasourceTemplate": "git-refs"
     },
     {

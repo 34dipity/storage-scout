@@ -37,6 +37,9 @@ mod share;
 #[path = "platform/share_none.rs"]
 mod share;
 pub(crate) mod spawn;
+mod writes;
+
+pub(crate) use writes::{COUNTS_WRITES, count as write_count};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(
@@ -240,6 +243,10 @@ pub(crate) fn shape(metadata: &Metadata) -> Shape {
     } else {
         Shape::Other
     }
+}
+
+pub(crate) fn mode(metadata: &Metadata) -> u32 {
+    imp::mode(metadata)
 }
 
 #[cfg_attr(

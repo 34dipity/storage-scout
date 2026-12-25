@@ -72,7 +72,7 @@ pub struct ReleaseEvidence {
     pub writers: OwnerLock,
 }
 
-const RELEASE_TAG: &[u8; 16] = b"scout-release-v1";
+const RELEASE_TAG: &[u8; 16] = b"scout-release-v2";
 const SHA256_BYTES: usize = 32;
 pub const RELEASE_RECORD_BYTES: usize =
     RELEASE_TAG.len() + size_of::<u64>() + size_of::<u128>() + SHA256_BYTES;
@@ -477,6 +477,18 @@ mod tests {
                 assert_eq!(DeletionGrant::new(admits, *settlement).is_some(), expected);
             }
         }
+    }
+
+    #[test]
+    fn a_record_of_a_monitor_that_compares_only_contents_is_refused() {
+        let record = ReleaseRecord {
+            identity: Identity { volume: 1, file: 2 },
+            digest: [3; 32],
+        }
+        .encode();
+        let (_, fields) = record.split_first_chunk::<16>().unwrap();
+        let former = [b"scout-release-v1".as_slice(), fields].concat();
+        assert_eq!(ReleaseRecord::decode(&former), None);
     }
 
     fn linked(changes: Changes, head: Head, landing: Landing) -> Worktree {

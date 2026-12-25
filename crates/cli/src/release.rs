@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -46,6 +46,13 @@ fn hash_file(path: &Path, hash: &mut Sha256) -> io::Result<()> {
     }
 }
 
+fn hash_write_count(path: &Path, hash: &mut Sha256) -> io::Result<()> {
+    if let Some(count) = platform::write_count(path)? {
+        hash.update(count.to_le_bytes());
+    }
+    Ok(())
+}
+
 fn snapshot(root: &Path) -> io::Result<Snapshot> {
     let identity = platform::identity(root)?;
     let mut hash = Sha256::new();
@@ -60,6 +67,7 @@ fn snapshot(root: &Path) -> io::Result<Snapshot> {
         hash.update(id.file.to_le_bytes());
         directories.push(directory.clone());
         let mut entries = fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
+        hash_write_count(&directory, &mut hash)?;
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
@@ -81,8 +89,9 @@ fn snapshot(root: &Path) -> io::Result<Snapshot> {
                     hash.update(b"file\0");
                     hash.update(measured.identity.file.to_le_bytes());
                     hash.update(metadata.len().to_le_bytes());
-                    hash.update([u8::from(metadata.permissions().readonly())]);
+                    hash.update(platform::mode(&metadata).to_le_bytes());
                     hash_file(&path, &mut hash)?;
+                    hash_write_count(&path, &mut hash)?;
                     links
                         .entry(measured.identity)
                         .and_modify(|stock| {
@@ -187,6 +196,19 @@ impl LeaseState {
         self.phase = Phase::Revoked;
         self.record.invalidate()
     }
+
+    fn notice(&mut self) -> bool {
+        match self.phase {
+            Phase::Revoked => false,
+            Phase::Preparing => true,
+            Phase::Released => {
+                if !platform::COUNTS_WRITES {
+                    let _revoked = self.revoke();
+                }
+                true
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -240,6 +262,32 @@ const fn source_change(change: &platform::Change) -> bool {
     }
 }
 
+fn observer(
+    lease: &Arc<Mutex<LeaseState>>,
+    wake: platform::release_socket::Wake,
+) -> Box<dyn Fn(platform::Change) + Send + Sync> {
+    let lease = Arc::downgrade(lease);
+    Box::new(move |change| {
+        if source_change(&change)
+            && let Some(lease) = lease.upgrade()
+        {
+            if let Ok(mut locked) = lease.lock()
+                && !locked.notice()
+            {
+                return;
+            }
+            let _stopped = wake.send();
+        }
+    })
+}
+
+fn barrier(watcher: &platform::Watcher) -> io::Result<()> {
+    if platform::COUNTS_WRITES {
+        return Ok(());
+    }
+    watcher.barrier()
+}
+
 fn prepare(
     root: &Path,
     state_dir: &Path,
@@ -253,20 +301,7 @@ fn prepare(
         phase: Phase::Preparing,
         record: store::ReleaseFile::begin(state_dir, root)?,
     }));
-    let callback = Arc::clone(&lease);
-    let watcher = platform::Watcher::release(&[root.to_path_buf()], move |change| {
-        if source_change(&change) {
-            if let Ok(mut locked) = callback.lock() {
-                match locked.phase {
-                    Phase::Preparing | Phase::Revoked => return,
-                    Phase::Released => {
-                        let _revoked = locked.revoke();
-                    },
-                }
-            }
-            let _stopped = wake.send();
-        }
-    })?;
+    let watcher = platform::Watcher::release(&[root.to_path_buf()], observer(&lease, wake))?;
     let before = snapshot(root)?;
     let paths = before
         .directories
@@ -278,7 +313,7 @@ fn prepare(
             "release requires complete filesystem event coverage",
         ));
     }
-    watcher.barrier()?;
+    barrier(&watcher)?;
     let after = snapshot(root)?;
     {
         let mut locked = lease
@@ -298,6 +333,37 @@ fn prepare(
     Ok((watcher, lease, after.record))
 }
 
+fn locked(state: &Mutex<LeaseState>) -> io::Result<MutexGuard<'_, LeaseState>> {
+    state
+        .lock()
+        .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))
+}
+
+fn review(
+    root: &Path,
+    state: &Mutex<LeaseState>,
+    recorded: ReleaseRecord,
+) -> io::Result<Option<ReleaseRecord>> {
+    if !matches!(locked(state)?.phase, Phase::Released) {
+        return Ok(None);
+    }
+    let current = match snapshot(root) {
+        Ok(found) => Some(found.record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut lease = locked(state)?;
+    if !matches!(lease.phase, Phase::Released) {
+        return Ok(None);
+    }
+    if current != Some(recorded) {
+        lease.revoke()?;
+        return Ok(None);
+    }
+    drop(lease);
+    Ok(current)
+}
+
 fn serve(
     listener: &platform::release_socket::Listener,
     root: &Path,
@@ -307,44 +373,37 @@ fn serve(
 ) -> io::Result<()> {
     loop {
         let Some(peer) = listener.accept()? else {
-            return Ok(());
-        };
-        {
-            let state = state
-                .lock()
-                .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))?;
-            if !matches!(state.phase, Phase::Released) {
-                return Ok(());
+            match review(root, state, recorded)? {
+                Some(_) => continue,
+                None => return Ok(()),
             }
-        }
-        let request = match peer.request() {
-            Ok(Some(byte)) => ingress::release_request(byte),
-            Ok(None) => return Ok(()),
-            Err(_) => continue,
+        };
+        let request = loop {
+            match peer.request() {
+                Ok(Some(byte)) => break ingress::release_request(byte),
+                Ok(None) if review(root, state, recorded)?.is_some() => {},
+                Ok(None) => return Ok(()),
+                Err(_) => break None,
+            }
         };
         match request {
             None => continue,
             Some(ingress::ReleaseRequest::Stop) => return Ok(()),
             Some(ingress::ReleaseRequest::Check) => {},
         }
-        watcher.barrier()?;
-        let current = snapshot(root)?.record;
-        let evidence = witness(recorded, current, writers(root));
-        let mut state = state
-            .lock()
-            .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))?;
-        if !matches!(state.phase, Phase::Released) {
+        barrier(watcher)?;
+        let Some(current) = review(root, state, recorded)? else {
             return Ok(());
-        }
-        if recorded != current {
-            state.revoke()?;
-            drop(state);
+        };
+        let evidence = witness(recorded, current, writers(root));
+        let lease = locked(state)?;
+        if !matches!(lease.phase, Phase::Released) {
             return Ok(());
         }
         if evidence.settlement() == storage_scout_core::ownership::Settlement::Released {
             let _replied = peer.reply(&recorded.encode());
         }
-        drop(state);
+        drop(lease);
     }
 }
 
@@ -420,4 +479,175 @@ pub(crate) fn detached(checkout: &Path) -> io::Result<ReleaseReceipt> {
         location: host::locate(&root).map_err(io::Error::other)?,
         monitor_pid: pid,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_write_changes_the_record_where_the_platform_counts_writes() {
+        let temp = testkit::tempdir("release-restored");
+        let file = temp.path().join("lib.rs");
+        testkit::write_bytes(&file, b"pub fn one() {}\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        assert_eq!(snapshot(temp.path()).unwrap().record, before);
+        testkit::write_bytes(&file, b"pub fn changed() {}\n");
+        testkit::write_bytes(&file, b"pub fn one() {}\n");
+        let noticed = snapshot(temp.path()).unwrap().record != before;
+        let counted = platform::write_count(&file).unwrap().is_some();
+        assert_eq!(noticed, counted);
+    }
+
+    #[test]
+    fn a_removed_file_changes_the_record_where_the_platform_counts_writes() {
+        let temp = testkit::tempdir("release-removed");
+        testkit::write_bytes(&temp.path().join("lib.rs"), b"pub fn one() {}\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        let passing = temp.path().join("passing.rs");
+        testkit::write_bytes(&passing, b"pub fn two() {}\n");
+        testkit::remove_file(&passing);
+        let noticed = snapshot(temp.path()).unwrap().record != before;
+        let counted = platform::write_count(temp.path()).unwrap().is_some();
+        assert_eq!(noticed, counted);
+    }
+
+    #[test]
+    fn a_new_file_mode_changes_the_record() {
+        let temp = testkit::tempdir("release-mode");
+        let file = temp.path().join("run.sh");
+        testkit::write_bytes(&file, b"#!/bin/sh\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        if testkit::executable(&file)
+            .or_decline("an executable file")
+            .is_none()
+        {
+            return;
+        }
+        assert_ne!(snapshot(temp.path()).unwrap().record, before);
+    }
+
+    #[test]
+    fn a_checkout_is_free_for_its_next_release_before_the_observer_of_the_last_one_drops() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("release-observer");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        let listener = platform::release_socket::Listener::bind(&state).unwrap();
+        let ended = Arc::new(Mutex::new(LeaseState {
+            phase: Phase::Released,
+            record: store::ReleaseFile::begin(&state, &root).unwrap(),
+        }));
+        let observer = observer(&ended, listener.waker());
+        drop(ended);
+        let next = store::ReleaseFile::begin(&state, &root);
+        assert_eq!(next.map(drop).map_err(|error| error.kind()), Ok(()));
+        observer(platform::Change::Lost);
+    }
+
+    #[test]
+    fn an_event_alone_revokes_a_release_only_where_no_count_notices_a_write() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("release-event");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        testkit::make_dir(&root);
+        let listener = platform::release_socket::Listener::bind(&state).unwrap();
+        let lease = Arc::new(Mutex::new(LeaseState {
+            phase: Phase::Released,
+            record: store::ReleaseFile::begin(&state, &root).unwrap(),
+        }));
+        observer(&lease, listener.waker())(platform::Change::Lost);
+        let revoked = matches!(lease.lock().unwrap().phase, Phase::Revoked);
+        let counted = platform::write_count(&root).unwrap().is_some();
+        assert_eq!(revoked, !counted);
+        assert!(listener.accept().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_event_calls_for_a_reading_until_the_release_is_over() {
+        let temp = testkit::tempdir("release-notice");
+        let mut lease = LeaseState {
+            phase: Phase::Preparing,
+            record: store::ReleaseFile::begin(temp.path(), temp.path()).unwrap(),
+        };
+        let called = [Phase::Preparing, Phase::Released, Phase::Revoked].map(|phase| {
+            lease.phase = phase;
+            lease.notice()
+        });
+        assert_eq!(called, [true, true, false]);
+    }
+
+    #[test]
+    fn a_waiting_client_comes_before_a_wake() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("turn");
+        let listener = platform::release_socket::Listener::bind(temp.path()).unwrap();
+        let _client = testkit::idle_local_client(&listener.endpoint()).unwrap();
+        listener.waker().send().unwrap();
+        let served = [(); 2].map(|()| listener.accept().unwrap().is_some());
+        assert_eq!(served, [true, false]);
+    }
+
+    #[test]
+    fn a_burst_of_wakes_neither_blocks_its_sender_nor_hides_a_client() {
+        const BURST: usize = 20_000;
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("burst");
+        let listener = platform::release_socket::Listener::bind(temp.path()).unwrap();
+        let wake = listener.waker();
+        for _ in 0..BURST {
+            wake.send().unwrap();
+        }
+        assert!(listener.accept().unwrap().is_none());
+        let _client = testkit::idle_local_client(&listener.endpoint()).unwrap();
+        assert!(listener.accept().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_wake_without_a_change_keeps_the_release() {
+        let temp = testkit::tempdir("release-wake");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        testkit::make_dir(&root.join(".git"));
+        let root = fs::canonicalize(root).unwrap();
+        let lease = match release(&root, &state) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                testkit::decline("native checkout release events");
+                return;
+            },
+            Err(error) => panic!("{error}"),
+        };
+        for _ in 0..2 {
+            let _sent = lease.wake.send();
+            assert!(evidence(&root, &state).is_some());
+        }
+    }
+
+    #[test]
+    fn a_platform_either_counts_writes_or_has_a_barrier_for_its_events() {
+        let temp = testkit::tempdir("release-barrier");
+        let watcher = match platform::Watcher::release(&[temp.path().to_path_buf()], drop) {
+            Ok(watcher) => watcher,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                testkit::decline("native checkout release events");
+                return;
+            },
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(watcher.barrier().is_ok(), !platform::COUNTS_WRITES);
+    }
 }
