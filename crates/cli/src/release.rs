@@ -546,6 +546,20 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_client_comes_before_a_wake() {
+        if !testkit::native_checkout_events() {
+            testkit::decline("native checkout release events");
+            return;
+        }
+        let temp = testkit::tempdir("turn");
+        let listener = platform::release_socket::Listener::bind(temp.path()).unwrap();
+        let _client = testkit::idle_local_client(&listener.endpoint()).unwrap();
+        listener.waker().send().unwrap();
+        let served = [(); 2].map(|()| listener.accept().unwrap().is_some());
+        assert_eq!(served, [true, false]);
+    }
+
+    #[test]
     fn a_wake_without_a_change_keeps_the_release() {
         let temp = testkit::tempdir("release-wake");
         let root = temp.path().join("work");

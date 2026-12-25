@@ -78,12 +78,12 @@ mod native {
                 return Err(error);
             }
             let [peer, woken] = descriptors;
+            if peer.revents != 0 {
+                return Ok(true);
+            }
             if woken.revents != 0 {
                 drain(wake)?;
                 return Ok(false);
-            }
-            if peer.revents != 0 {
-                return Ok(true);
             }
         }
     }
