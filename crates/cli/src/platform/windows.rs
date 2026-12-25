@@ -186,6 +186,10 @@ pub(super) fn is_reparse_point(metadata: &Metadata) -> bool {
     metadata.file_attributes() & REPARSE_POINT != 0
 }
 
+pub(super) fn mode(metadata: &Metadata) -> u32 {
+    u32::from(metadata.permissions().readonly())
+}
+
 pub(super) const fn device(_metadata: &Metadata) -> Option<u64> {
     None
 }

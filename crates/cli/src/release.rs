@@ -89,7 +89,7 @@ fn snapshot(root: &Path) -> io::Result<Snapshot> {
                     hash.update(b"file\0");
                     hash.update(measured.identity.file.to_le_bytes());
                     hash.update(metadata.len().to_le_bytes());
-                    hash.update([u8::from(metadata.permissions().readonly())]);
+                    hash.update(platform::mode(&metadata).to_le_bytes());
                     hash_file(&path, &mut hash)?;
                     hash_write_count(&path, &mut hash)?;
                     links
@@ -510,6 +510,21 @@ mod tests {
         let noticed = snapshot(temp.path()).unwrap().record != before;
         let counted = platform::write_count(temp.path()).unwrap().is_some();
         assert_eq!(noticed, counted);
+    }
+
+    #[test]
+    fn a_new_file_mode_changes_the_record() {
+        let temp = testkit::tempdir("release-mode");
+        let file = temp.path().join("run.sh");
+        testkit::write_bytes(&file, b"#!/bin/sh\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        if testkit::executable(&file)
+            .or_decline("an executable file")
+            .is_none()
+        {
+            return;
+        }
+        assert_ne!(snapshot(temp.path()).unwrap().record, before);
     }
 
     #[test]

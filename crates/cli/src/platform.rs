@@ -245,6 +245,10 @@ pub(crate) fn shape(metadata: &Metadata) -> Shape {
     }
 }
 
+pub(crate) fn mode(metadata: &Metadata) -> u32 {
+    imp::mode(metadata)
+}
+
 #[cfg_attr(
     windows,
     expect(clippy::missing_const_for_fn, reason = "const only on Windows")
