@@ -21,7 +21,23 @@ mod native {
 
     impl Wake {
         pub(crate) fn send(&self) -> io::Result<()> {
-            (&*self.0).write_all(b"!")
+            match (&*self.0).write_all(b"!") {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+                sent => sent,
+            }
+        }
+    }
+
+    fn drain(mut wake: &UnixStream) -> io::Result<()> {
+        let mut bytes = [0; WAKE_BLOCK];
+        loop {
+            match wake.read(&mut bytes) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(_) => {},
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {},
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -33,6 +49,7 @@ mod native {
         signal: Wake,
     }
 
+    const WAKE_BLOCK: usize = 1024;
     const LISTEN_BACKLOG: libc::c_int = 16;
     const PERMISSION_BITS: u32 = 0o777;
     const PRIVATE_DIRECTORY: u32 = 0o700;
@@ -60,8 +77,9 @@ mod native {
                 }
                 return Err(error);
             }
-            let [peer, cancellation] = descriptors;
-            if cancellation.revents != 0 {
+            let [peer, woken] = descriptors;
+            if woken.revents != 0 {
+                drain(wake)?;
                 return Ok(false);
             }
             if peer.revents != 0 {
@@ -79,6 +97,8 @@ mod native {
                 return Err(io::Error::last_os_error());
             }
             let (wake, signal) = UnixStream::pair()?;
+            wake.set_nonblocking(true)?;
+            signal.set_nonblocking(true)?;
             Ok(Self {
                 socket,
                 directory,

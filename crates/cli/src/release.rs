@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -317,6 +317,37 @@ fn prepare(
     Ok((watcher, lease, after.record))
 }
 
+fn locked(state: &Mutex<LeaseState>) -> io::Result<MutexGuard<'_, LeaseState>> {
+    state
+        .lock()
+        .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))
+}
+
+fn review(
+    root: &Path,
+    state: &Mutex<LeaseState>,
+    recorded: ReleaseRecord,
+) -> io::Result<Option<ReleaseRecord>> {
+    if !matches!(locked(state)?.phase, Phase::Released) {
+        return Ok(None);
+    }
+    let current = match snapshot(root) {
+        Ok(found) => Some(found.record),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut lease = locked(state)?;
+    if !matches!(lease.phase, Phase::Released) {
+        return Ok(None);
+    }
+    if current != Some(recorded) {
+        lease.revoke()?;
+        return Ok(None);
+    }
+    drop(lease);
+    Ok(current)
+}
+
 fn serve(
     listener: &platform::release_socket::Listener,
     root: &Path,
@@ -326,20 +357,18 @@ fn serve(
 ) -> io::Result<()> {
     loop {
         let Some(peer) = listener.accept()? else {
-            return Ok(());
-        };
-        {
-            let state = state
-                .lock()
-                .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))?;
-            if !matches!(state.phase, Phase::Released) {
-                return Ok(());
+            match review(root, state, recorded)? {
+                Some(_) => continue,
+                None => return Ok(()),
             }
-        }
-        let request = match peer.request() {
-            Ok(Some(byte)) => ingress::release_request(byte),
-            Ok(None) => return Ok(()),
-            Err(_) => continue,
+        };
+        let request = loop {
+            match peer.request() {
+                Ok(Some(byte)) => break ingress::release_request(byte),
+                Ok(None) if review(root, state, recorded)?.is_some() => {},
+                Ok(None) => return Ok(()),
+                Err(_) => break None,
+            }
         };
         match request {
             None => continue,
@@ -347,23 +376,18 @@ fn serve(
             Some(ingress::ReleaseRequest::Check) => {},
         }
         watcher.barrier()?;
-        let current = snapshot(root)?.record;
-        let evidence = witness(recorded, current, writers(root));
-        let mut state = state
-            .lock()
-            .map_err(|_poisoned| io::Error::other("the release monitor lost its state"))?;
-        if !matches!(state.phase, Phase::Released) {
+        let Some(current) = review(root, state, recorded)? else {
             return Ok(());
-        }
-        if recorded != current {
-            state.revoke()?;
-            drop(state);
+        };
+        let evidence = witness(recorded, current, writers(root));
+        let lease = locked(state)?;
+        if !matches!(lease.phase, Phase::Released) {
             return Ok(());
         }
         if evidence.settlement() == storage_scout_core::ownership::Settlement::Released {
             let _replied = peer.reply(&recorded.encode());
         }
-        drop(state);
+        drop(lease);
     }
 }
 
@@ -512,5 +536,26 @@ mod tests {
         let revoked = matches!(lease.lock().unwrap().phase, Phase::Revoked);
         let counted = platform::write_count(&root).unwrap().is_some();
         assert_eq!(revoked, !counted);
+    }
+
+    #[test]
+    fn a_wake_without_a_change_keeps_the_release() {
+        let temp = testkit::tempdir("release-wake");
+        let root = temp.path().join("work");
+        let state = temp.path().join("state");
+        testkit::make_dir(&root.join(".git"));
+        let root = fs::canonicalize(root).unwrap();
+        let lease = match release(&root, &state) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                testkit::decline("native checkout release events");
+                return;
+            },
+            Err(error) => panic!("{error}"),
+        };
+        for _ in 0..2 {
+            let _sent = lease.wake.send();
+            assert!(evidence(&root, &state).is_some());
+        }
     }
 }
