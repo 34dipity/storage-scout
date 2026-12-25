@@ -465,7 +465,7 @@ mod tests {
         let before = snapshot(temp.path()).unwrap().record;
         let passing = temp.path().join("passing.rs");
         testkit::write_bytes(&passing, b"pub fn two() {}\n");
-        fs::remove_file(&passing).unwrap();
+        testkit::remove_file(&passing);
         let noticed = snapshot(temp.path()).unwrap().record != before;
         let counted = platform::write_count(temp.path()).unwrap().is_some();
         assert_eq!(noticed, counted);
