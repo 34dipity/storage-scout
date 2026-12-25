@@ -67,6 +67,7 @@ fn snapshot(root: &Path) -> io::Result<Snapshot> {
         hash.update(id.file.to_le_bytes());
         directories.push(directory.clone());
         let mut entries = fs::read_dir(&directory)?.collect::<Result<Vec<_>, _>>()?;
+        hash_write_count(&directory, &mut hash)?;
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
@@ -445,6 +446,19 @@ mod tests {
         testkit::write_bytes(&file, b"pub fn one() {}\n");
         let noticed = snapshot(temp.path()).unwrap().record != before;
         let counted = platform::write_count(&file).unwrap().is_some();
+        assert_eq!(noticed, counted);
+    }
+
+    #[test]
+    fn a_removed_file_changes_the_record_where_the_platform_counts_writes() {
+        let temp = testkit::tempdir("release-removed");
+        testkit::write_bytes(&temp.path().join("lib.rs"), b"pub fn one() {}\n");
+        let before = snapshot(temp.path()).unwrap().record;
+        let passing = temp.path().join("passing.rs");
+        testkit::write_bytes(&passing, b"pub fn two() {}\n");
+        fs::remove_file(&passing).unwrap();
+        let noticed = snapshot(temp.path()).unwrap().record != before;
+        let counted = platform::write_count(temp.path()).unwrap().is_some();
         assert_eq!(noticed, counted);
     }
 }
