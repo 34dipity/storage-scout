@@ -285,7 +285,7 @@ pub(super) fn report(path: &Path, expected: &[String]) -> Result<()> {
     ensure!(!expected.is_empty(), "empty required proof inventory");
     let report: Report = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(
-        report.metadata.kani_version == "0.68.0",
+        report.metadata.kani_version == "0.69.0",
         "wrong Kani version"
     );
     let found = report
@@ -481,7 +481,7 @@ mod tests {
         let temp = testkit::tempdir("assurance-receipt");
         let path = temp.path().join("result.json");
         let valid = json!({
-            "metadata": { "kani_version": "0.68.0" },
+            "metadata": { "kani_version": "0.69.0" },
             "verification_results": { "results": [{ "harness_id": "policy", "status": "Success", "checks": [{ "status": "Success", "category": "assertion" }] }] },
             "property_details": [{ "harness_id": "policy", "property_details": { "passed": 1, "failed": 0, "undetermined": 0, "solver_error": 0, "satisfied": 1, "unsatisfiable": 0 } }]
         });
